@@ -26,6 +26,39 @@
   </header>
 
   <main class="container">
+    <!-- 兩桌雲端房間同步列 -->
+    <section class="room-bar" id="room-bar" aria-label="兩桌即時同步房間">
+      <!-- 未連線狀態 -->
+      <div id="room-disconnected">
+        <div class="room-bar-title">兩桌連線房間（輸入同一個代碼，A/B 桌自動同步對比）</div>
+        <div class="room-join-row">
+          <input type="text" class="input room-code-input" id="input-room-code" maxlength="24" autocomplete="off" autocapitalize="characters" placeholder="輸入英數字代碼，如 1223 或 TP88">
+          <button type="button" class="btn btn-primary" id="btn-join-room">進入房間</button>
+          <button type="button" class="btn btn-secondary" id="btn-random-room">今日／隨機代碼</button>
+        </div>
+      </div>
+
+      <!-- 已連線狀態 -->
+      <div id="room-connected" class="hidden">
+        <div class="room-connected-top">
+          <div class="room-status-group">
+            <span class="room-badge tabular" id="room-code-badge">房間：—</span>
+            <span class="sync-status" id="room-sync-status">已同步</span>
+          </div>
+          <div class="room-actions">
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-sync-now">立即同步</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-copy-room-url">複製房間網址</button>
+            <button type="button" class="btn btn-danger-outline btn-sm" id="btn-leave-room">離開房間</button>
+          </div>
+        </div>
+        <div class="room-rounds-row" id="room-rounds-row">
+          <div class="round-tabs" id="round-tabs" aria-label="輪次切換"></div>
+          <button type="button" class="btn btn-accent btn-sm" id="btn-next-round">＋ 開新一輪</button>
+          <span class="session-total-pill tabular hidden" id="session-total-pill"></span>
+        </div>
+      </div>
+    </section>
+
     <!-- 模式切換分頁 -->
     <nav class="mode-tabs" aria-label="檢視模式">
       <button type="button" class="mode-tab active" data-mode="compare">兩桌 IMP 對比</button>
@@ -68,7 +101,7 @@
       <div class="score-center">
         <div class="score-vs">總 IMP</div>
         <div class="lead-badge" id="lead-badge">尚未對比</div>
-        <div class="progress-text tabular" id="match-progress">已對比 0 / 16 副</div>
+        <div class="progress-text tabular" id="match-progress">已對比 0 / 8 副</div>
       </div>
       <div class="team-box team-b">
         <div class="team-name-display" id="display-team-b">乙隊</div>

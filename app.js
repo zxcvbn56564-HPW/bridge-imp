@@ -1,15 +1,18 @@
-/* 兩桌橋牌 IMP 計分板互動邏輯 */
+/* 兩桌橋牌 IMP 計分板互動邏輯（含 Firebase 即時房間同步與多輪累計） */
 (function () {
   'use strict';
 
   const Scoring = window.BridgeScoring;
+  const FIREBASE_DB_URL = 'https://bridge-imp-default-rtdb.asia-southeast1.firebasedatabase.app';
   const STORAGE_KEY = 'bridge_two_table_imp_v1';
+  const ROOM_STORAGE_KEY = 'bridge_two_table_room_v1';
+  const POLL_INTERVAL_MS = 5000;
 
   const DEFAULT_STATE = {
     teamAName: '甲隊',
     teamBName: '乙隊',
     startBoard: 1,
-    boardCount: 16,
+    boardCount: 8,
     entries: {
       tableA: {},
       tableB: {}
@@ -19,6 +22,23 @@
   let state = loadState();
   let viewMode = 'compare'; // 'compare' | 'tableA' | 'tableB'
   let toastTimer = null;
+
+  // 雲端房間與多輪狀態
+  let roomCode = null;
+  let activeRound = 1;
+  let roundCount = 1;
+  let lastKnownCloudCurrentRound = 1;
+  let roundsCache = {
+    r1: {
+      tableA: state.entries.tableA,
+      tableB: state.entries.tableB
+    }
+  };
+  let pollTimer = null;
+  let metaSaveTimer = null;
+  let isPulling = false;
+  let syncStatusKind = 'ok'; // 'ok' | 'syncing' | 'error'
+  let syncStatusText = '已同步';
 
   // 目前編輯中的牌局狀態
   let modalCtx = {
@@ -70,12 +90,34 @@
     return 'zero';
   }
 
+  function formatTimeNow() {
+    const now = new Date();
+    const hh = String(now.getHours()).padStart(2, '0');
+    const mm = String(now.getMinutes()).padStart(2, '0');
+    const ss = String(now.getSeconds()).padStart(2, '0');
+    return hh + ':' + mm + ':' + ss;
+  }
+
   function getBoardNumbers() {
     const list = [];
     for (let i = 0; i < state.boardCount; i += 1) {
       list.push(state.startBoard + i);
     }
     return list;
+  }
+
+  function ensureRoundBucket(roundNum) {
+    const key = 'r' + roundNum;
+    if (!roundsCache[key]) {
+      roundsCache[key] = { tableA: {}, tableB: {} };
+    }
+    if (!roundsCache[key].tableA) {
+      roundsCache[key].tableA = {};
+    }
+    if (!roundsCache[key].tableB) {
+      roundsCache[key].tableB = {};
+    }
+    return roundsCache[key];
   }
 
   function loadState() {
@@ -89,7 +131,7 @@
         teamAName: String(parsed.teamAName || '甲隊').trim() || '甲隊',
         teamBName: String(parsed.teamBName || '乙隊').trim() || '乙隊',
         startBoard: Math.max(1, Math.floor(Number(parsed.startBoard) || 1)),
-        boardCount: Math.max(1, Math.min(200, Math.floor(Number(parsed.boardCount) || 16))),
+        boardCount: Math.max(1, Math.min(200, Math.floor(Number(parsed.boardCount) || 8))),
         entries: {
           tableA: (parsed.entries && parsed.entries.tableA) || {},
           tableB: (parsed.entries && parsed.entries.tableB) || {}
@@ -108,6 +150,40 @@
     }
   }
 
+  function saveRoomCode(code) {
+    try {
+      if (code) {
+        localStorage.setItem(ROOM_STORAGE_KEY, code);
+      } else {
+        localStorage.removeItem(ROOM_STORAGE_KEY);
+      }
+    } catch (err) {
+      // 忽略儲存限制
+    }
+  }
+
+  function loadSavedRoomCode() {
+    try {
+      return localStorage.getItem(ROOM_STORAGE_KEY) || '';
+    } catch (err) {
+      return '';
+    }
+  }
+
+  function updateUrlRoomParam(code) {
+    try {
+      const url = new URL(window.location.href);
+      if (code) {
+        url.searchParams.set('room', code);
+      } else {
+        url.searchParams.delete('room');
+      }
+      window.history.replaceState(null, '', url.toString());
+    } catch (err) {
+      // file:// 或部分瀏覽器環境不允許 replaceState，直接略過
+    }
+  }
+
   function showToast(message) {
     const el = document.getElementById('toast');
     el.textContent = message;
@@ -117,7 +193,7 @@
     }
     toastTimer = setTimeout(function () {
       el.classList.remove('show');
-    }, 2600);
+    }, 2800);
   }
 
   function copyText(text, successMsg) {
@@ -151,6 +227,407 @@
     return Boolean(entry && typeof entry.nsScore === 'number' && Number.isFinite(entry.nsScore));
   }
 
+  /* ====== Firebase Realtime Database REST 同步 ====== */
+
+  function setSyncStatus(kind, text) {
+    syncStatusKind = kind;
+    syncStatusText = text;
+    const el = document.getElementById('room-sync-status');
+    if (!el) return;
+    el.classList.remove('syncing', 'error');
+    if (kind === 'syncing') {
+      el.classList.add('syncing');
+    } else if (kind === 'error') {
+      el.classList.add('error');
+    }
+    el.textContent = text;
+  }
+
+  function firebaseRequest(path, method, body) {
+    const options = {
+      method: method || 'GET',
+      cache: 'no-store'
+    };
+    if (body !== undefined) {
+      options.headers = { 'Content-Type': 'application/json' };
+      options.body = JSON.stringify(body);
+    }
+    return fetch(FIREBASE_DB_URL + path, options).then(function (res) {
+      if (!res.ok) {
+        throw new Error('雲端同步失敗（HTTP ' + res.status + '）');
+      }
+      return res.json();
+    });
+  }
+
+  function startPolling() {
+    stopPolling();
+    pollTimer = setInterval(function () {
+      if (roomCode && document.visibilityState === 'visible') {
+        pullRoomFromCloud(true);
+      }
+    }, POLL_INTERVAL_MS);
+  }
+
+  function stopPolling() {
+    if (pollTimer) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+    if (metaSaveTimer) {
+      clearTimeout(metaSaveTimer);
+      metaSaveTimer = null;
+    }
+  }
+
+  function parseCloudRounds(cloudRounds) {
+    const parsed = {};
+    let maxRound = 1;
+    if (cloudRounds && typeof cloudRounds === 'object') {
+      const keys = Object.keys(cloudRounds);
+      for (let i = 0; i < keys.length; i += 1) {
+        const key = keys[i];
+        const m = String(key).match(/^r(\d+)$/);
+        if (!m) continue;
+        const num = Math.floor(Number(m[1]));
+        if (!Number.isFinite(num) || num < 1) continue;
+        if (num > maxRound) maxRound = num;
+        const rawRound = cloudRounds[key] || {};
+        parsed['r' + num] = {
+          tableA: Scoring.fromCloudTableMap(rawRound.tableA),
+          tableB: Scoring.fromCloudTableMap(rawRound.tableB)
+        };
+      }
+    }
+    if (!parsed.r1) {
+      parsed.r1 = { tableA: {}, tableB: {} };
+    }
+    return { rounds: parsed, maxRound: maxRound };
+  }
+
+  function applyCloudRoomData(data, forceJumpToCurrent) {
+    const meta = (data && data.meta) || {};
+    const parsedRounds = parseCloudRounds(data && data.rounds);
+    roundsCache = parsedRounds.rounds;
+
+    const detectedRoundCount = Math.max(
+      1,
+      parsedRounds.maxRound,
+      Math.floor(Number(meta.roundCount) || 1),
+      Math.floor(Number(meta.currentRound) || 1)
+    );
+    const cloudCurrentRound = Math.min(
+      detectedRoundCount,
+      Math.max(1, Math.floor(Number(meta.currentRound) || detectedRoundCount))
+    );
+
+    const prevCloudCurrent = lastKnownCloudCurrentRound;
+    roundCount = detectedRoundCount;
+    lastKnownCloudCurrentRound = cloudCurrentRound;
+
+    if (forceJumpToCurrent) {
+      activeRound = cloudCurrentRound;
+    } else if (cloudCurrentRound > prevCloudCurrent) {
+      activeRound = cloudCurrentRound;
+      showToast('另一桌已開啟第 ' + cloudCurrentRound + ' 輪，已自動切換');
+    } else if (activeRound > roundCount) {
+      activeRound = roundCount;
+    }
+
+    ensureRoundBucket(activeRound);
+    state.entries = roundsCache['r' + activeRound];
+
+    // 避免在背景輪詢時蓋掉使用者正在輸入的設定欄位
+    const inputA = document.getElementById('input-team-a');
+    const inputB = document.getElementById('input-team-b');
+    const inputStart = document.getElementById('input-start-board');
+
+    if (meta.teamAName && document.activeElement !== inputA) {
+      state.teamAName = String(meta.teamAName).trim() || '甲隊';
+    }
+    if (meta.teamBName && document.activeElement !== inputB) {
+      state.teamBName = String(meta.teamBName).trim() || '乙隊';
+    }
+    if (meta.startBoard && document.activeElement !== inputStart) {
+      state.startBoard = Math.max(1, Math.min(999, Math.floor(Number(meta.startBoard) || 1)));
+    }
+    if (meta.boardCount) {
+      state.boardCount = Math.max(1, Math.min(200, Math.floor(Number(meta.boardCount) || 8)));
+    }
+
+    saveState();
+    render();
+  }
+
+  function joinRoom(rawCode, options) {
+    const opts = options || {};
+    const check = Scoring.normalizeRoomCode(rawCode);
+    if (!check.valid) {
+      showToast(check.error);
+      return Promise.resolve(false);
+    }
+
+    const code = check.code;
+    const joinBtn = document.getElementById('btn-join-room');
+    if (joinBtn) joinBtn.disabled = true;
+    setSyncStatus('syncing', '連線中...');
+
+    return firebaseRequest('/rooms/' + code + '.json', 'GET')
+      .then(function (data) {
+        if (data === null) {
+          // 尚未存在的房間：建立新房間，保留本機目前的第 1 輪紀錄
+          const initialRound = {
+            tableA: Scoring.toCloudTableMap(state.entries.tableA),
+            tableB: Scoring.toCloudTableMap(state.entries.tableB)
+          };
+          const payload = {
+            meta: {
+              teamAName: state.teamAName,
+              teamBName: state.teamBName,
+              startBoard: state.startBoard,
+              boardCount: state.boardCount,
+              currentRound: 1,
+              roundCount: 1,
+              updatedAt: Date.now()
+            },
+            rounds: {
+              r1: initialRound
+            }
+          };
+          return firebaseRequest('/rooms/' + code + '.json', 'PUT', payload).then(function () {
+            roomCode = code;
+            activeRound = 1;
+            roundCount = 1;
+            lastKnownCloudCurrentRound = 1;
+            roundsCache = {
+              r1: {
+                tableA: Object.assign({}, state.entries.tableA),
+                tableB: Object.assign({}, state.entries.tableB)
+              }
+            };
+            state.entries = roundsCache.r1;
+            saveRoomCode(code);
+            updateUrlRoomParam(code);
+            setSyncStatus('ok', '已同步 ' + formatTimeNow());
+            startPolling();
+            render();
+            if (!opts.silent) {
+              showToast('已建立新房間 ' + code + '，請另一桌輸入相同代碼');
+            }
+            return true;
+          });
+        }
+
+        // 已存在的房間：載入雲端資料
+        roomCode = code;
+        saveRoomCode(code);
+        updateUrlRoomParam(code);
+        applyCloudRoomData(data, true);
+        setSyncStatus('ok', '已同步 ' + formatTimeNow());
+        startPolling();
+        if (!opts.silent) {
+          showToast('已加入房間 ' + code + '（第 ' + activeRound + ' 輪）');
+        }
+        return true;
+      })
+      .catch(function (err) {
+        setSyncStatus('error', '連線失敗，請檢查網路');
+        if (!opts.silent) {
+          showToast(err.message || '無法連線到雲端房間。');
+        }
+        return false;
+      })
+      .finally(function () {
+        if (joinBtn) joinBtn.disabled = false;
+      });
+  }
+
+  function pullRoomFromCloud(silent) {
+    if (!roomCode || isPulling) {
+      return Promise.resolve();
+    }
+    isPulling = true;
+    if (!silent) {
+      setSyncStatus('syncing', '同步中...');
+    }
+
+    const targetCode = roomCode;
+    return firebaseRequest('/rooms/' + targetCode + '.json', 'GET')
+      .then(function (data) {
+        if (roomCode !== targetCode) return;
+        if (data === null) {
+          setSyncStatus('error', '雲端房間不存在');
+          if (!silent) {
+            showToast('雲端找不到此房間，請重新進入。');
+          }
+          return;
+        }
+        applyCloudRoomData(data, false);
+        setSyncStatus('ok', '已同步 ' + formatTimeNow());
+        if (!silent) {
+          showToast('已更新最新成績');
+        }
+      })
+      .catch(function () {
+        if (roomCode !== targetCode) return;
+        setSyncStatus('error', '暫時無法連線（已存本機）');
+        if (!silent) {
+          showToast('目前無法連線到雲端，請稍後再試。');
+        }
+      })
+      .finally(function () {
+        isPulling = false;
+      });
+  }
+
+  function pushBoardEntry(tableKey, boardNumber, entryObj) {
+    if (!roomCode) return;
+    const path = '/rooms/' + roomCode + '/rounds/r' + activeRound + '/' + tableKey + '/b' + boardNumber + '.json';
+    setSyncStatus('syncing', '上傳中...');
+    const req = entryObj === null
+      ? firebaseRequest(path, 'DELETE')
+      : firebaseRequest(path, 'PUT', entryObj);
+
+    req.then(function () {
+      setSyncStatus('ok', '已同步 ' + formatTimeNow());
+    }).catch(function () {
+      setSyncStatus('error', '上傳失敗，請按立即同步');
+      showToast('已存本機，但雲端同步失敗，請確認網路後再試。');
+    });
+  }
+
+  function pushRoundFullToCloud(roundNum, entries) {
+    if (!roomCode) return;
+    const path = '/rooms/' + roomCode + '/rounds/r' + roundNum + '.json';
+    setSyncStatus('syncing', '同步中...');
+    firebaseRequest(path, 'PUT', {
+      tableA: Scoring.toCloudTableMap(entries.tableA),
+      tableB: Scoring.toCloudTableMap(entries.tableB)
+    }).then(function () {
+      setSyncStatus('ok', '已同步 ' + formatTimeNow());
+    }).catch(function () {
+      setSyncStatus('error', '上傳失敗，請按立即同步');
+    });
+  }
+
+  function pushRoomMeta(immediate) {
+    if (!roomCode) return;
+    function send() {
+      if (!roomCode) return;
+      const metaPatch = {
+        teamAName: state.teamAName,
+        teamBName: state.teamBName,
+        startBoard: state.startBoard,
+        boardCount: state.boardCount,
+        currentRound: lastKnownCloudCurrentRound,
+        roundCount: roundCount,
+        updatedAt: Date.now()
+      };
+      firebaseRequest('/rooms/' + roomCode + '/meta.json', 'PATCH', metaPatch)
+        .then(function () {
+          setSyncStatus('ok', '已同步 ' + formatTimeNow());
+        })
+        .catch(function () {
+          setSyncStatus('error', '設定同步失敗');
+        });
+    }
+
+    if (metaSaveTimer) {
+      clearTimeout(metaSaveTimer);
+      metaSaveTimer = null;
+    }
+    if (immediate) {
+      send();
+    } else {
+      metaSaveTimer = setTimeout(send, 400);
+    }
+  }
+
+  function startNextRoundInRoom() {
+    if (!roomCode) return;
+    const nextRound = roundCount + 1;
+    const msg = '確定要在房間 ' + roomCode + ' 開啟第 ' + nextRound + ' 輪嗎？\n' +
+      '（前一輪成績會保留可隨時回看，另一桌會自動切換，不需重新輸入代碼）';
+    if (!window.confirm(msg)) {
+      return;
+    }
+
+    roundCount = nextRound;
+    activeRound = nextRound;
+    lastKnownCloudCurrentRound = nextRound;
+    roundsCache['r' + nextRound] = { tableA: {}, tableB: {} };
+    state.entries = roundsCache['r' + nextRound];
+    saveState();
+    render();
+
+    setSyncStatus('syncing', '開啟新輪中...');
+    const targetCode = roomCode;
+    Promise.all([
+      firebaseRequest('/rooms/' + targetCode + '/rounds/r' + nextRound + '.json', 'PUT', { tableA: {}, tableB: {} }),
+      firebaseRequest('/rooms/' + targetCode + '/meta.json', 'PATCH', {
+        currentRound: nextRound,
+        roundCount: nextRound,
+        teamAName: state.teamAName,
+        teamBName: state.teamBName,
+        startBoard: state.startBoard,
+        boardCount: state.boardCount,
+        updatedAt: Date.now()
+      })
+    ]).then(function () {
+      setSyncStatus('ok', '已同步 ' + formatTimeNow());
+      showToast('已開啟第 ' + nextRound + ' 輪（#' + state.startBoard + '–#' + (state.startBoard + state.boardCount - 1) + '）');
+    }).catch(function () {
+      setSyncStatus('error', '新輪次同步失敗');
+      showToast('新輪次已建立於本機，但雲端同步失敗。');
+    });
+  }
+
+  function switchRound(targetRound) {
+    const num = Math.min(roundCount, Math.max(1, Math.floor(Number(targetRound) || 1)));
+    activeRound = num;
+    ensureRoundBucket(activeRound);
+    state.entries = roundsCache['r' + activeRound];
+    saveState();
+    render();
+  }
+
+  function leaveRoom() {
+    stopPolling();
+    const oldCode = roomCode;
+    roomCode = null;
+    activeRound = 1;
+    roundCount = 1;
+    lastKnownCloudCurrentRound = 1;
+    roundsCache = {
+      r1: {
+        tableA: Object.assign({}, state.entries.tableA),
+        tableB: Object.assign({}, state.entries.tableB)
+      }
+    };
+    state.entries = roundsCache.r1;
+    saveRoomCode('');
+    updateUrlRoomParam('');
+    saveState();
+    render();
+    if (oldCode) {
+      showToast('已離開房間 ' + oldCode + '（已切換回本機離線模式）');
+    }
+  }
+
+  function generateSuggestedRoomCode() {
+    const now = new Date();
+    const mm = String(now.getMonth() + 1).padStart(2, '0');
+    const dd = String(now.getDate()).padStart(2, '0');
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    let suffix = '';
+    for (let i = 0; i < 2; i += 1) {
+      suffix += chars.charAt(Math.floor(Math.random() * chars.length));
+    }
+    return mm + dd + '-' + suffix;
+  }
+
+  /* ====== 畫面渲染 ====== */
+
   function renderEntryButtonHtml(boardNum, tableKey, entry) {
     if (!hasScore(entry)) {
       return (
@@ -167,6 +644,48 @@
       '<span class="entry-score tabular ' + scoreClass(entry.nsScore) + '">' + formatSigned(entry.nsScore) + '</span>' +
       '</button>'
     );
+  }
+
+  function renderRoomBar(boardNumbers) {
+    const disconnectedEl = document.getElementById('room-disconnected');
+    const connectedEl = document.getElementById('room-connected');
+    const newMatchBtn = document.getElementById('btn-new-match');
+
+    if (!roomCode) {
+      disconnectedEl.classList.remove('hidden');
+      connectedEl.classList.add('hidden');
+      newMatchBtn.textContent = '新開一局';
+      return;
+    }
+
+    disconnectedEl.classList.add('hidden');
+    connectedEl.classList.remove('hidden');
+    newMatchBtn.textContent = '開新一輪';
+
+    document.getElementById('room-code-badge').textContent = '房間：' + roomCode;
+    setSyncStatus(syncStatusKind, syncStatusText);
+
+    // 輪次切換按鈕
+    const tabsEl = document.getElementById('round-tabs');
+    let tabsHtml = '';
+    for (let r = 1; r <= roundCount; r += 1) {
+      tabsHtml +=
+        '<button type="button" class="round-chip' + (r === activeRound ? ' active' : '') + '" data-round="' + r + '">' +
+        '第 ' + r + ' 輪' +
+        '</button>';
+    }
+    tabsEl.innerHTML = tabsHtml;
+
+    // 今晚累計 IMP（僅對比模式且輪數 >= 2 時顯示，單桌模式隱藏防爆雷）
+    const totalPill = document.getElementById('session-total-pill');
+    if (viewMode === 'compare' && roundCount >= 2) {
+      const session = Scoring.summarizeSession(boardNumbers, roundsCache);
+      totalPill.classList.remove('hidden');
+      totalPill.textContent =
+        '累計 ' + roundCount + ' 輪：' + state.teamAName + ' ' + session.teamAImps + ' : ' + session.teamBImps + ' ' + state.teamBName;
+    } else {
+      totalPill.classList.add('hidden');
+    }
   }
 
   function renderHeaderControls() {
@@ -194,9 +713,10 @@
   }
 
   function render() {
+    const boardNumbers = getBoardNumbers();
+    renderRoomBar(boardNumbers);
     renderHeaderControls();
 
-    const boardNumbers = getBoardNumbers();
     const summary = Scoring.summarizeMatch(boardNumbers, state.entries);
     const hero = document.getElementById('scoreboard-hero');
     const banner = document.getElementById('table-banner');
@@ -210,8 +730,9 @@
       document.getElementById('display-team-b').textContent = state.teamBName;
       document.getElementById('display-imp-a').textContent = summary.teamAImps;
       document.getElementById('display-imp-b').textContent = summary.teamBImps;
+      const roundPrefix = roomCode && roundCount > 1 ? '第 ' + activeRound + ' 輪・' : '';
       document.getElementById('match-progress').textContent =
-        '已對比 ' + summary.playedBoth + ' / ' + summary.totalBoards + ' 副';
+        roundPrefix + '已對比 ' + summary.playedBoth + ' / ' + summary.totalBoards + ' 副';
 
       const leadBadge = document.getElementById('lead-badge');
       leadBadge.classList.remove('team-a', 'team-b');
@@ -315,12 +836,25 @@
 
       const isTableA = viewMode === 'tableA';
       const tableLabel = isTableA ? 'A 桌（公開室）' : 'B 桌（閉鎖室）';
+      const selfShort = isTableA ? 'A 桌' : 'B 桌';
       const otherLabel = isTableA ? 'B 桌' : 'A 桌';
       const playedCount = isTableA ? summary.playedA : summary.playedB;
+      const otherPlayedCount = isTableA ? summary.playedB : summary.playedA;
 
       document.getElementById('table-banner-title').textContent = tableLabel + ' 獨立紀錄模式（已隱藏' + otherLabel + '）';
-      document.getElementById('table-banner-desc').textContent =
-        '已記錄 ' + playedCount + ' / ' + summary.totalBoards + ' 副牌。打完後請點選「匯出本桌代碼」傳給另一桌合併。';
+      if (roomCode) {
+        document.getElementById('table-banner-desc').textContent =
+          selfShort + '已記 ' + playedCount + ' / ' + summary.totalBoards + ' 副｜' +
+          otherLabel + '已同步 ' + otherPlayedCount + ' / ' + summary.totalBoards + ' 副（成績已隱藏防爆雷，打完切到對比即可看分）。';
+      } else {
+        document.getElementById('table-banner-desc').textContent =
+          '已記錄 ' + playedCount + ' / ' + summary.totalBoards + ' 副牌。建議上方輸入房間代碼自動同步，或按「匯出本桌代碼」傳給對方。';
+      }
+
+      const bannerActions = document.querySelector('#table-banner .table-banner-actions');
+      if (bannerActions) {
+        bannerActions.classList.toggle('hidden', Boolean(roomCode));
+      }
 
       let listHtml = '';
       for (let i = 0; i < boardNumbers.length; i += 1) {
@@ -362,7 +896,8 @@
     modalCtx.tableKey = tableKey;
 
     const tableText = tableKey === 'tableA' ? 'A 桌（公開室）' : 'B 桌（閉鎖室）';
-    document.getElementById('entry-modal-title').textContent = '第 ' + boardNumber + ' 副｜' + tableText;
+    const roundText = roomCode && roundCount > 1 ? '第 ' + activeRound + ' 輪・' : '';
+    document.getElementById('entry-modal-title').textContent = roundText + '第 ' + boardNumber + ' 副｜' + tableText;
     document.getElementById('entry-modal-subtitle').innerHTML =
       '<span>發牌人：<strong>' + meta.dealerLabel + '家</strong></span>' +
       '<span class="vul-badge vul-' + meta.vul + '">' + meta.vulLabel + '</span>';
@@ -562,6 +1097,7 @@
     state.entries[modalCtx.tableKey][key] = entryObj;
     saveState();
     render();
+    pushBoardEntry(modalCtx.tableKey, modalCtx.boardNumber, entryObj);
 
     if (advanceNext) {
       const maxBoard = state.startBoard + state.boardCount - 1;
@@ -584,6 +1120,7 @@
     delete state.entries[modalCtx.tableKey][key];
     saveState();
     render();
+    pushBoardEntry(modalCtx.tableKey, modalCtx.boardNumber, null);
     closeEntryModal();
     showToast('已清除第 ' + modalCtx.boardNumber + ' 副紀錄');
   }
@@ -731,9 +1268,16 @@
   /* ====== 範例資料 ====== */
 
   function loadDemoMatch() {
-    const hasAny = Object.keys(state.entries.tableA).length > 0 || Object.keys(state.entries.tableB).length > 0;
-    if (hasAny && !window.confirm('載入範例會覆蓋目前的牌局紀錄，確定要繼續嗎？')) {
-      return;
+    if (roomCode) {
+      if (!window.confirm('您目前正在雲端房間 ' + roomCode + ' 內。載入範例將會先離開房間，避免覆蓋房間成績，確定嗎？')) {
+        return;
+      }
+      leaveRoom();
+    } else {
+      const hasAny = Object.keys(state.entries.tableA).length > 0 || Object.keys(state.entries.tableB).length > 0;
+      if (hasAny && !window.confirm('載入範例會覆蓋目前的本機紀錄，確定要繼續嗎？')) {
+        return;
+      }
     }
 
     const demoBoards = [
@@ -824,6 +1368,7 @@
         tableB: nextB
       }
     };
+    roundsCache = { r1: state.entries };
     viewMode = 'compare';
     saveState();
     render();
@@ -833,6 +1378,43 @@
   /* ====== 事件綁定 ====== */
 
   function bindEvents() {
+    // 房間連線事件
+    document.getElementById('btn-join-room').addEventListener('click', function () {
+      const code = document.getElementById('input-room-code').value;
+      joinRoom(code);
+    });
+    document.getElementById('input-room-code').addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        joinRoom(e.target.value);
+      }
+    });
+    document.getElementById('btn-random-room').addEventListener('click', function () {
+      const suggested = generateSuggestedRoomCode();
+      document.getElementById('input-room-code').value = suggested;
+      joinRoom(suggested);
+    });
+    document.getElementById('btn-sync-now').addEventListener('click', function () {
+      pullRoomFromCloud(false);
+    });
+    document.getElementById('btn-copy-room-url').addEventListener('click', function () {
+      if (!roomCode) return;
+      const baseUrl = window.location.href.split('#')[0].split('?')[0];
+      copyText(baseUrl + '?room=' + encodeURIComponent(roomCode), '已複製房間網址（對方打開即自動進入 ' + roomCode + '）');
+    });
+    document.getElementById('btn-leave-room').addEventListener('click', function () {
+      if (!roomCode) return;
+      if (window.confirm('確定要離開房間 ' + roomCode + ' 嗎？（雲端紀錄不會刪除，之後輸入相同代碼仍可回來）')) {
+        leaveRoom();
+      }
+    });
+    document.getElementById('round-tabs').addEventListener('click', function (e) {
+      const chip = e.target.closest('[data-round]');
+      if (!chip) return;
+      switchRound(Number(chip.dataset.round));
+    });
+    document.getElementById('btn-next-round').addEventListener('click', startNextRoundInRoom);
+
     // 頁首按鈕
     document.getElementById('btn-demo').addEventListener('click', loadDemoMatch);
     document.getElementById('btn-sync').addEventListener('click', function () {
@@ -842,13 +1424,18 @@
       document.getElementById('imp-modal').classList.remove('hidden');
     });
     document.getElementById('btn-new-match').addEventListener('click', function () {
+      if (roomCode) {
+        startNextRoundInRoom();
+        return;
+      }
       if (!window.confirm('確定要清空目前所有牌局紀錄並新開一局嗎？')) {
         return;
       }
       state = JSON.parse(JSON.stringify(DEFAULT_STATE));
+      roundsCache = { r1: state.entries };
       saveState();
       render();
-      showToast('已新開一局');
+      showToast('已新開一局（預設 8 副）');
     });
 
     // 模式切換
@@ -856,6 +1443,9 @@
       btn.addEventListener('click', function () {
         viewMode = btn.dataset.mode;
         render();
+        if (roomCode && viewMode === 'compare') {
+          pullRoomFromCloud(true);
+        }
       });
     });
 
@@ -864,11 +1454,13 @@
       state.teamAName = e.target.value.trim() || '甲隊';
       saveState();
       render();
+      pushRoomMeta(false);
     });
     document.getElementById('input-team-b').addEventListener('input', function (e) {
       state.teamBName = e.target.value.trim() || '乙隊';
       saveState();
       render();
+      pushRoomMeta(false);
     });
     document.getElementById('input-start-board').addEventListener('change', function (e) {
       const val = Math.floor(Number(e.target.value) || 1);
@@ -876,6 +1468,7 @@
       e.target.value = state.startBoard;
       saveState();
       render();
+      pushRoomMeta(true);
     });
 
     // 牌數快速設定
@@ -884,6 +1477,7 @@
         state.boardCount = Number(btn.dataset.count);
         saveState();
         render();
+        pushRoomMeta(true);
       });
     });
 
@@ -892,6 +1486,7 @@
       state.boardCount = Math.min(200, state.boardCount + 1);
       saveState();
       render();
+      pushRoomMeta(true);
       showToast('已新增第 ' + (state.startBoard + state.boardCount - 1) + ' 副');
     });
 
@@ -1057,7 +1652,12 @@
       if (!pendingDecodedImport) return;
       const res = Scoring.mergeImportPayload(state, pendingDecodedImport);
       state = res.nextState;
+      roundsCache['r' + activeRound] = state.entries;
       saveState();
+      if (roomCode) {
+        pushRoundFullToCloud(activeRound, state.entries);
+        pushRoomMeta(true);
+      }
       pendingDecodedImport = null;
       document.getElementById('import-code-input').value = '';
       document.getElementById('import-preview').classList.add('hidden');
@@ -1085,6 +1685,18 @@
       }
     });
 
+    // 視窗切回前景或網路恢復時立即同步
+    document.addEventListener('visibilitychange', function () {
+      if (roomCode && document.visibilityState === 'visible') {
+        pullRoomFromCloud(true);
+      }
+    });
+    window.addEventListener('online', function () {
+      if (roomCode) {
+        pullRoomFromCloud(true);
+      }
+    });
+
     // 全域鍵盤 Esc 關閉視窗
     document.addEventListener('keydown', function (e) {
       if (e.key === 'Escape') {
@@ -1107,9 +1719,29 @@
     }
   }
 
+  function checkAutoJoinRoom() {
+    let urlRoom = '';
+    try {
+      const params = new URLSearchParams(window.location.search || '');
+      urlRoom = params.get('room') || '';
+    } catch (err) {
+      urlRoom = '';
+    }
+
+    const candidate = urlRoom || loadSavedRoomCode();
+    if (candidate) {
+      const check = Scoring.normalizeRoomCode(candidate);
+      if (check.valid) {
+        document.getElementById('input-room-code').value = check.code;
+        joinRoom(check.code, { silent: !urlRoom });
+      }
+    }
+  }
+
   // 初始化
   renderImpReference();
   bindEvents();
   render();
   checkUrlImportHash();
+  checkAutoJoinRoom();
 })();

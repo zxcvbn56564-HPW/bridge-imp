@@ -228,6 +228,139 @@ select:focus-visible {
   padding: 18px 16px 48px;
 }
 
+/* 兩桌雲端房間同步列 */
+.room-bar {
+  background: var(--surface);
+  border: 1px solid #c5dfd0;
+  border-left: 5px solid var(--primary);
+  border-radius: var(--radius-md);
+  padding: 12px 14px;
+  margin-bottom: 14px;
+  box-shadow: var(--shadow-sm);
+}
+
+.room-bar-title {
+  font-size: 0.88rem;
+  font-weight: 700;
+  color: var(--primary);
+  margin-bottom: 8px;
+}
+
+.room-join-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.room-code-input {
+  flex: 1 1 200px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.room-connected-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.room-status-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.room-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: var(--primary);
+  color: #ffffff;
+  font-size: 0.9rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+}
+
+.sync-status {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--primary-mid);
+}
+
+.sync-status.syncing {
+  color: var(--accent);
+}
+
+.sync-status.error {
+  color: var(--danger);
+}
+
+.room-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.room-rounds-row {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed #e2dccf;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.round-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.round-chip {
+  border: 1px solid var(--border);
+  background: #fdfcf9;
+  color: var(--ink-muted);
+  border-radius: 999px;
+  padding: 5px 12px;
+  font-size: 0.84rem;
+  font-weight: 700;
+  transition: all 0.12s ease;
+}
+
+.round-chip:hover {
+  border-color: var(--primary-mid);
+  color: var(--primary);
+}
+
+.round-chip.active {
+  background: var(--primary-light);
+  border-color: var(--primary);
+  color: var(--primary);
+}
+
+.session-total-pill {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: #fffbeb;
+  border: 1px solid #fcd34d;
+  color: #92400e;
+  font-size: 0.84rem;
+  font-weight: 800;
+}
+
 /* 模式分頁 */
 .mode-tabs {
   display: grid;
@@ -1294,6 +1427,19 @@ select:focus-visible {
     padding: 14px 14px;
   }
 
+  .room-join-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .room-code-input {
+    grid-column: 1 / -1;
+  }
+
+  .session-total-pill {
+    margin-left: 0;
+  }
+
   .mode-tabs {
     grid-template-columns: 1fr;
   }
@@ -1359,6 +1505,9 @@ select:focus-visible {
 /* 列印樣式 */
 @media print {
   .app-header .header-actions,
+  .room-bar .room-actions,
+  .room-bar #room-disconnected,
+  .room-bar #btn-next-round,
   .mode-tabs,
   .config-bar .preset-group,
   .bottom-actions,

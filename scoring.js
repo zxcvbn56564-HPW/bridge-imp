@@ -918,6 +918,117 @@
     return lines.join('\n');
   }
 
+  /**
+   * 驗證並標準化房間代碼（去除空白、轉大寫，須符合 Firebase 規則 /^[A-Z0-9_-]{3,24}$/）
+   */
+  function normalizeRoomCode(raw) {
+    const code = String(raw === null || raw === undefined ? '' : raw)
+      .replace(/\s+/g, '')
+      .toUpperCase();
+    if (!code) {
+      return { valid: false, code: '', error: '請先輸入房間代碼（3～24 碼英數字）。' };
+    }
+    if (!/^[A-Z0-9_-]{3,24}$/.test(code)) {
+      return {
+        valid: false,
+        code: code,
+        error: '房間代碼限 3～24 個英文字母、數字、底線 (_) 或連字號 (-)。'
+      };
+    }
+    return { valid: true, code: code, error: '' };
+  }
+
+  /**
+   * 將本機桌次表（"1", "2"）轉為雲端鍵值（"b1", "b2"），避免 Firebase 轉成陣列
+   */
+  function toCloudTableMap(localTableMap) {
+    const out = {};
+    if (!localTableMap || typeof localTableMap !== 'object') {
+      return out;
+    }
+    const keys = Object.keys(localTableMap);
+    for (let i = 0; i < keys.length; i += 1) {
+      const num = Math.floor(Number(keys[i]));
+      if (!Number.isFinite(num) || num < 1) {
+        continue;
+      }
+      const valid = validateEntryObject(localTableMap[keys[i]]);
+      if (valid) {
+        out['b' + num] = valid;
+      }
+    }
+    return out;
+  }
+
+  /**
+   * 將雲端桌次表（"b1", "b2" 或舊數字鍵/陣列）轉回本機鍵值（"1", "2"）
+   */
+  function fromCloudTableMap(cloudTableMap) {
+    const out = {};
+    if (!cloudTableMap || typeof cloudTableMap !== 'object') {
+      return out;
+    }
+    if (Array.isArray(cloudTableMap)) {
+      for (let i = 0; i < cloudTableMap.length; i += 1) {
+        const valid = validateEntryObject(cloudTableMap[i]);
+        if (valid && i >= 1) {
+          out[String(i)] = valid;
+        }
+      }
+      return out;
+    }
+    const keys = Object.keys(cloudTableMap);
+    for (let i = 0; i < keys.length; i += 1) {
+      const rawKey = keys[i];
+      const match = String(rawKey).match(/^b?(\d+)$/);
+      if (!match) {
+        continue;
+      }
+      const num = Math.floor(Number(match[1]));
+      if (!Number.isFinite(num) || num < 1) {
+        continue;
+      }
+      const valid = validateEntryObject(cloudTableMap[rawKey]);
+      if (valid) {
+        out[String(num)] = valid;
+      }
+    }
+    return out;
+  }
+
+  /**
+   * 彙整同一房間內多輪的今晚累計 IMP 總分
+   */
+  function summarizeSession(boardNumbers, roundsMap) {
+    const roundKeys = roundsMap && typeof roundsMap === 'object' ? Object.keys(roundsMap) : [];
+    let teamAImps = 0;
+    let teamBImps = 0;
+    let totalPlayedBoth = 0;
+    let countedRounds = 0;
+
+    for (let i = 0; i < roundKeys.length; i += 1) {
+      const roundEntries = roundsMap[roundKeys[i]];
+      if (!roundEntries || typeof roundEntries !== 'object') {
+        continue;
+      }
+      countedRounds += 1;
+      const roundSummary = summarizeMatch(boardNumbers, roundEntries);
+      teamAImps += roundSummary.teamAImps;
+      teamBImps += roundSummary.teamBImps;
+      totalPlayedBoth += roundSummary.playedBoth;
+    }
+
+    const impDiff = teamAImps - teamBImps;
+    return {
+      roundCount: countedRounds,
+      totalPlayedBoth: totalPlayedBoth,
+      teamAImps: teamAImps,
+      teamBImps: teamBImps,
+      impDiff: impDiff,
+      leader: impDiff > 0 ? 'teamA' : impDiff < 0 ? 'teamB' : 'tie'
+    };
+  }
+
   return {
     IMP_THRESHOLDS: IMP_THRESHOLDS,
     IMP_TABLE: IMP_TABLE,
@@ -935,6 +1046,10 @@
     scoreDiffToImp: scoreDiffToImp,
     compareBoard: compareBoard,
     summarizeMatch: summarizeMatch,
+    summarizeSession: summarizeSession,
+    normalizeRoomCode: normalizeRoomCode,
+    toCloudTableMap: toCloudTableMap,
+    fromCloudTableMap: fromCloudTableMap,
     encodeSharePayload: encodeSharePayload,
     decodeSharePayload: decodeSharePayload,
     mergeImportPayload: mergeImportPayload,
