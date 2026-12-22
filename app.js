@@ -6,6 +6,7 @@
   const FIREBASE_DB_URL = 'https://bridge-imp-default-rtdb.asia-southeast1.firebasedatabase.app';
   const STORAGE_KEY = 'bridge_two_table_imp_v1';
   const ROOM_STORAGE_KEY = 'bridge_two_table_room_v1';
+  const ROOM_SEAT_STORAGE_KEY = 'bridge_two_table_seat_v1';
   const POLL_INTERVAL_MS = 5000;
 
   const DEFAULT_STATE = {
@@ -25,6 +26,7 @@
 
   // 雲端房間與多輪狀態
   let roomCode = null;
+  let myTable = null; // null | 'tableA' | 'tableB'
   let activeRound = 1;
   let roundCount = 1;
   let lastKnownCloudCurrentRound = 1;
@@ -183,6 +185,65 @@
     } catch (err) {
       return '';
     }
+  }
+
+  function saveRoomSeat(code, tableKey) {
+    try {
+      if (code && (tableKey === 'tableA' || tableKey === 'tableB')) {
+        localStorage.setItem(ROOM_SEAT_STORAGE_KEY, JSON.stringify({ room: code, table: tableKey }));
+      } else {
+        localStorage.removeItem(ROOM_SEAT_STORAGE_KEY);
+      }
+    } catch (err) {
+      // 忽略儲存限制
+    }
+  }
+
+  function loadRoomSeat(code) {
+    if (!code) return null;
+    try {
+      const raw = localStorage.getItem(ROOM_SEAT_STORAGE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (parsed && parsed.room === code && (parsed.table === 'tableA' || parsed.table === 'tableB')) {
+        return parsed.table;
+      }
+      return null;
+    } catch (err) {
+      return null;
+    }
+  }
+
+  function getTableLabel(tableKey) {
+    return tableKey === 'tableB' ? 'B 桌（關閉室）' : 'A 桌（公開室）';
+  }
+
+  function setMyTable(tableKey, silent) {
+    if (tableKey !== 'tableA' && tableKey !== 'tableB') {
+      return;
+    }
+    myTable = tableKey;
+    if (roomCode) {
+      saveRoomSeat(roomCode, tableKey);
+    }
+    viewMode = tableKey;
+    render();
+    if (!silent) {
+      showToast('已鎖定本裝置為 ' + getTableLabel(tableKey));
+    }
+  }
+
+  function requestSwitchMyTable(targetTable) {
+    if (targetTable !== 'tableA' && targetTable !== 'tableB') {
+      return;
+    }
+    const targetLabel = getTableLabel(targetTable);
+    const msg = '確定要將本裝置切換並鎖定為「' + targetLabel + '」嗎？\n' +
+      '（切換後會看到該桌的紀錄，請確認您真的坐錯桌才切換。）';
+    if (!window.confirm(msg)) {
+      return;
+    }
+    setMyTable(targetTable, false);
   }
 
   function updateUrlRoomParam(code) {
@@ -345,6 +406,9 @@
       activeRound = cloudCurrentRound;
     } else if (cloudCurrentRound > prevCloudCurrent) {
       activeRound = cloudCurrentRound;
+      if (myTable) {
+        viewMode = myTable;
+      }
       showToast('另一桌已開啟第 ' + cloudCurrentRound + ' 輪，已自動切換');
     } else if (activeRound > roundCount) {
       activeRound = roundCount;
@@ -413,6 +477,7 @@
           };
           return firebaseRequest('/rooms/' + code + '.json', 'PUT', payload).then(function () {
             roomCode = code;
+            myTable = loadRoomSeat(code);
             activeRound = 1;
             roundCount = 1;
             lastKnownCloudCurrentRound = 1;
@@ -424,13 +489,14 @@
               }
             };
             state.entries = roundsCache.r1;
+            viewMode = myTable ? myTable : 'compare';
             saveRoomCode(code);
             updateUrlRoomParam(code);
             setSyncStatus('ok', '已同步 ' + formatTimeNow());
             startPolling();
             render();
             if (!opts.silent) {
-              showToast('已建立新房間 ' + code + '，請另一桌輸入相同代碼');
+              showToast('已建立新房間 ' + code + '，請選擇您是 A 桌或 B 桌');
             }
             return true;
           });
@@ -438,9 +504,15 @@
 
         // 已存在的房間：載入雲端資料
         roomCode = code;
+        myTable = loadRoomSeat(code);
         saveRoomCode(code);
         updateUrlRoomParam(code);
         applyCloudRoomData(data, true);
+        const joinedSummary = Scoring.summarizeMatch(getBoardNumbers(), state.entries);
+        if (!isCurrentRoundUnlocked(joinedSummary)) {
+          viewMode = myTable ? myTable : 'compare';
+          render();
+        }
         setSyncStatus('ok', '已同步 ' + formatTimeNow());
         startPolling();
         if (!opts.silent) {
@@ -576,6 +648,9 @@
     lastKnownCloudCurrentRound = nextRound;
     roundsCache['r' + nextRound] = { tableA: {}, tableB: {}, forceUnlocked: false };
     state.entries = roundsCache['r' + nextRound];
+    if (myTable) {
+      viewMode = myTable;
+    }
     saveState();
     render();
 
@@ -646,17 +721,20 @@
     stopPolling();
     const oldCode = roomCode;
     roomCode = null;
+    myTable = null;
     activeRound = 1;
     roundCount = 1;
     lastKnownCloudCurrentRound = 1;
     roundsCache = {
       r1: {
         tableA: Object.assign({}, state.entries.tableA),
-        tableB: Object.assign({}, state.entries.tableB)
+        tableB: Object.assign({}, state.entries.tableB),
+        forceUnlocked: false
       }
     };
     state.entries = roundsCache.r1;
     saveRoomCode('');
+    saveRoomSeat('', '');
     updateUrlRoomParam('');
     saveState();
     render();
@@ -714,6 +792,19 @@
     newMatchBtn.textContent = '開新一輪';
 
     document.getElementById('room-code-badge').textContent = '房間：' + roomCode;
+    const seatBadge = document.getElementById('room-seat-badge');
+    if (seatBadge) {
+      if (myTable === 'tableA') {
+        seatBadge.classList.remove('hidden', 'table-b');
+        seatBadge.textContent = '本機：公開室 (A桌)';
+      } else if (myTable === 'tableB') {
+        seatBadge.classList.remove('hidden');
+        seatBadge.classList.add('table-b');
+        seatBadge.textContent = '本機：關閉室 (B桌)';
+      } else {
+        seatBadge.classList.add('hidden');
+      }
+    }
     setSyncStatus(syncStatusKind, syncStatusText);
 
     // 輪次切換按鈕
@@ -739,9 +830,17 @@
     }
   }
 
-  function renderHeaderControls() {
+  function renderHeaderControls(summary) {
+    const isRoundLocked = Boolean(roomCode && !isCurrentRoundUnlocked(summary));
     document.querySelectorAll('.mode-tab').forEach(function (btn) {
-      btn.classList.toggle('active', btn.dataset.mode === viewMode);
+      const mode = btn.dataset.mode;
+      btn.classList.toggle('active', mode === viewMode);
+      const tabLocked = isRoundLocked && (
+        mode === 'compare' ||
+        (myTable === 'tableA' && mode === 'tableB') ||
+        (myTable === 'tableB' && mode === 'tableA')
+      );
+      btn.classList.toggle('is-locked', tabLocked);
     });
 
     const inputA = document.getElementById('input-team-a');
@@ -767,7 +866,7 @@
     const boardNumbers = getBoardNumbers();
     const summary = Scoring.summarizeMatch(boardNumbers, state.entries);
     renderRoomBar(boardNumbers, summary);
-    renderHeaderControls();
+    renderHeaderControls(summary);
 
     const hero = document.getElementById('scoreboard-hero');
     const banner = document.getElementById('table-banner');
@@ -785,12 +884,19 @@
         const pctA = Math.min(100, Math.round((summary.playedA / total) * 100));
         const pctB = Math.min(100, Math.round((summary.playedB / total) * 100));
         const roundLabel = roundCount > 1 ? '第 ' + activeRound + ' 輪・' : '';
+        const lockActionsHtml = myTable
+          ? '<button type="button" class="btn btn-primary" data-quick-mode="' + myTable + '">返回 ' + getTableLabel(myTable) + ' 紀錄</button>'
+          : '<button type="button" class="btn btn-primary" data-select-seat="tableA">我是 A 桌（公開室）</button>' +
+            '<button type="button" class="btn btn-secondary" data-select-seat="tableB">我是 B 桌（關閉室）</button>';
+        const lockDescText = myTable
+          ? '本裝置已鎖定為「' + getTableLabel(myTable) + '」。為避免提前看到另一桌成績影響打牌，對比成績與總 IMP 已暫時隱藏。'
+          : '為避免提前看到另一桌成績影響打牌，請先點選您所屬的桌次。選擇後本裝置會鎖定於該桌，直到兩桌皆填滿後自動解鎖！';
 
         container.innerHTML =
           '<div class="compare-lock-card" id="compare-lock-card">' +
           '<div class="lock-icon" aria-hidden="true">🔒</div>' +
           '<h2 class="lock-title">' + roundLabel + '防爆雷保護中：兩桌皆填滿 ' + summary.totalBoards + ' 副牌後自動解鎖</h2>' +
-          '<p class="lock-desc">為避免提前看到另一桌成績影響叫牌與打牌，對比成績與總 IMP 已暫時隱藏。請先點選您所屬的桌次輸入成績！</p>' +
+          '<p class="lock-desc">' + lockDescText + '</p>' +
           '<div class="lock-progress-grid">' +
           '<div class="lock-progress-box">' +
           '<div class="lock-progress-label"><span>A 桌（公開室）</span><span class="tabular">' + summary.playedA + ' / ' + summary.totalBoards + ' 副</span></div>' +
@@ -801,10 +907,7 @@
           '<div class="lock-bar-track"><div class="lock-bar-fill table-b' + (summary.playedB >= summary.totalBoards ? ' done' : '') + '" style="width:' + pctB + '%;"></div></div>' +
           '</div>' +
           '</div>' +
-          '<div class="lock-actions">' +
-          '<button type="button" class="btn btn-primary" data-quick-mode="tableA">前往 A 桌紀錄（公開室）</button>' +
-          '<button type="button" class="btn btn-secondary" data-quick-mode="tableB">前往 B 桌紀錄（關閉室）</button>' +
-          '</div>' +
+          '<div class="lock-actions">' + lockActionsHtml + '</div>' +
           '<div class="lock-escape">' +
           '<button type="button" class="btn btn-danger-outline btn-sm" data-action="force-unlock">提前收工・強制解鎖本輪成績</button>' +
           '</div>' +
@@ -920,6 +1023,33 @@
         '<div class="boards-cards">' + cardsHtml + '</div>';
     } else {
       // 單桌防爆雷模式
+      if (roomCode && !isCurrentRoundUnlocked(summary)) {
+        if (!myTable) {
+          setMyTable(viewMode, true);
+          return;
+        }
+        if (viewMode !== myTable) {
+          hero.classList.add('hidden');
+          banner.classList.add('hidden');
+          if (bottomActions) bottomActions.classList.add('hidden');
+          const myLabel = getTableLabel(myTable);
+          const otherLabel = getTableLabel(viewMode);
+          container.innerHTML =
+            '<div class="compare-lock-card" id="seat-lock-card">' +
+            '<div class="lock-icon" aria-hidden="true">🔒</div>' +
+            '<h2 class="lock-title">本裝置已鎖定為 ' + myLabel + '</h2>' +
+            '<p class="lock-desc">為防止偷看或誤改成績，在兩桌皆填滿本輪 ' + summary.totalBoards + ' 副牌之前，無法查看「' + otherLabel + '」的紀錄。</p>' +
+            '<div class="lock-actions">' +
+            '<button type="button" class="btn btn-primary" data-quick-mode="' + myTable + '">返回 ' + myLabel + '</button>' +
+            '</div>' +
+            '<div class="lock-escape">' +
+            '<button type="button" class="btn btn-danger-outline btn-sm" data-action="switch-seat" data-target-table="' + viewMode + '">我點錯桌了・改鎖定為 ' + otherLabel + '</button>' +
+            '</div>' +
+            '</div>';
+          return;
+        }
+      }
+
       hero.classList.add('hidden');
       banner.classList.remove('hidden');
       if (bottomActions) bottomActions.classList.remove('hidden');
@@ -1218,7 +1348,11 @@
   /* ====== 匯出／合併視窗 ====== */
 
   function openSyncModal(defaultTab, defaultScope) {
-    if (defaultScope) {
+    const curSummary = Scoring.summarizeMatch(getBoardNumbers(), state.entries);
+    const isLocked = Boolean(roomCode && !isCurrentRoundUnlocked(curSummary));
+    if (isLocked && myTable) {
+      exportScope = myTable;
+    } else if (defaultScope) {
       exportScope = defaultScope;
     } else if (viewMode === 'tableA' || viewMode === 'tableB') {
       exportScope = viewMode;
@@ -1246,9 +1380,63 @@
   }
 
   function refreshExportCode() {
-    document.querySelectorAll('#export-scope-group .chip-btn').forEach(function (btn) {
-      btn.classList.toggle('active', btn.dataset.scope === exportScope);
-    });
+    const curSummary = Scoring.summarizeMatch(getBoardNumbers(), state.entries);
+    const isLocked = Boolean(roomCode && !isCurrentRoundUnlocked(curSummary));
+    const lockHint = document.getElementById('export-lock-hint');
+    const codeBox = document.getElementById('export-code-box');
+    const lenBadge = document.getElementById('export-code-length');
+    const btnCopyCode = document.getElementById('btn-copy-code');
+    const btnCopyLink = document.getElementById('btn-copy-link');
+    const btnCopyLine = document.getElementById('btn-copy-line');
+    const btnDownload = document.getElementById('btn-download-json');
+
+    if (isLocked && !myTable) {
+      document.querySelectorAll('#export-scope-group .chip-btn').forEach(function (btn) {
+        btn.disabled = true;
+        btn.classList.remove('active');
+      });
+      codeBox.value = '';
+      lenBadge.textContent = '已鎖定';
+      btnCopyCode.disabled = true;
+      btnCopyLink.disabled = true;
+      btnCopyLine.disabled = true;
+      btnDownload.disabled = true;
+      if (lockHint) {
+        lockHint.textContent = '防爆雷保護中：請先選擇您的桌次後，僅可匯出本桌備份。';
+        lockHint.classList.remove('hidden');
+      }
+      return;
+    }
+
+    if (isLocked && myTable) {
+      exportScope = myTable;
+      document.querySelectorAll('#export-scope-group .chip-btn').forEach(function (btn) {
+        const allowed = btn.dataset.scope === myTable;
+        btn.disabled = !allowed;
+        btn.classList.toggle('active', allowed);
+      });
+      btnCopyCode.disabled = false;
+      btnCopyLink.disabled = false;
+      btnCopyLine.disabled = true;
+      btnDownload.disabled = false;
+      if (lockHint) {
+        lockHint.textContent = '防爆雷保護中：目前僅限匯出本桌備份；待兩桌填滿後自動解鎖完整對比與 LINE 戰報。';
+        lockHint.classList.remove('hidden');
+      }
+    } else {
+      document.querySelectorAll('#export-scope-group .chip-btn').forEach(function (btn) {
+        btn.disabled = false;
+        btn.classList.toggle('active', btn.dataset.scope === exportScope);
+      });
+      btnCopyCode.disabled = false;
+      btnCopyLink.disabled = false;
+      btnCopyLine.disabled = false;
+      btnDownload.disabled = false;
+      if (lockHint) {
+        lockHint.classList.add('hidden');
+      }
+    }
+
     const omitNotes = document.getElementById('chk-export-omit-notes').checked;
     const code = Scoring.encodeSharePayload({
       scope: exportScope,
@@ -1259,8 +1447,8 @@
       boardCount: state.boardCount,
       entries: state.entries
     });
-    document.getElementById('export-code-box').value = code;
-    document.getElementById('export-code-length').textContent = '共 ' + code.length + ' 字元';
+    codeBox.value = code;
+    lenBadge.textContent = '共 ' + code.length + ' 字元';
   }
 
   function previewImportInput(rawText) {
@@ -1531,7 +1719,15 @@
     // 模式切換
     document.querySelectorAll('.mode-tab').forEach(function (btn) {
       btn.addEventListener('click', function () {
-        viewMode = btn.dataset.mode;
+        const targetMode = btn.dataset.mode;
+        if (roomCode && !myTable && (targetMode === 'tableA' || targetMode === 'tableB')) {
+          const curSummary = Scoring.summarizeMatch(getBoardNumbers(), state.entries);
+          if (!isCurrentRoundUnlocked(curSummary)) {
+            setMyTable(targetMode, false);
+            return;
+          }
+        }
+        viewMode = targetMode;
         render();
         if (roomCode && viewMode === 'compare') {
           pullRoomFromCloud(true);
@@ -1590,6 +1786,16 @@
 
     // 牌副點擊編輯與防爆雷鎖定畫面按鈕（事件委派）
     document.getElementById('boards-container').addEventListener('click', function (e) {
+      const seatBtn = e.target.closest('[data-select-seat]');
+      if (seatBtn) {
+        setMyTable(seatBtn.dataset.selectSeat, false);
+        return;
+      }
+      const switchSeatBtn = e.target.closest('[data-action="switch-seat"]');
+      if (switchSeatBtn) {
+        requestSwitchMyTable(switchSeatBtn.dataset.targetTable);
+        return;
+      }
       const quickBtn = e.target.closest('[data-quick-mode]');
       if (quickBtn) {
         viewMode = quickBtn.dataset.quickMode;

@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>兩桌橋牌 IMP 計分板</title>
-  <link rel="stylesheet" href="styles.css?v=4">
+  <link rel="stylesheet" href="styles.css?v=5">
 </head>
 <body>
   <header class="app-header">
@@ -43,6 +43,7 @@
         <div class="room-connected-top">
           <div class="room-status-group">
             <span class="room-badge tabular" id="room-code-badge">房間：—</span>
+            <span class="seat-badge hidden" id="room-seat-badge"></span>
             <span class="sync-status" id="room-sync-status">已同步</span>
           </div>
           <div class="room-actions">
@@ -309,6 +310,7 @@
             <button type="button" class="btn btn-accent" id="btn-copy-line">複製 LINE 戰報</button>
             <button type="button" class="btn btn-secondary" id="btn-download-json">下載 JSON 備份</button>
           </div>
+          <p class="helper-text hidden" id="export-lock-hint"></p>
         </div>
 
         <!-- 匯入分頁 -->
@@ -358,7 +360,7 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <script src="scoring.js?v=4"></script>
-  <script src="app.js?v=4"></script>
+  <script src="scoring.js?v=5"></script>
+  <script src="app.js?v=5"></script>
 </body>
 </html>
