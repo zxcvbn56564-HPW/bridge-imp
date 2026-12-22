@@ -31,7 +31,8 @@
   let roundsCache = {
     r1: {
       tableA: state.entries.tableA,
-      tableB: state.entries.tableB
+      tableB: state.entries.tableB,
+      forceUnlocked: false
     }
   };
   let pollTimer = null;
@@ -109,7 +110,7 @@
   function ensureRoundBucket(roundNum) {
     const key = 'r' + roundNum;
     if (!roundsCache[key]) {
-      roundsCache[key] = { tableA: {}, tableB: {} };
+      roundsCache[key] = { tableA: {}, tableB: {}, forceUnlocked: false };
     }
     if (!roundsCache[key].tableA) {
       roundsCache[key].tableA = {};
@@ -117,7 +118,21 @@
     if (!roundsCache[key].tableB) {
       roundsCache[key].tableB = {};
     }
+    if (typeof roundsCache[key].forceUnlocked !== 'boolean') {
+      roundsCache[key].forceUnlocked = false;
+    }
     return roundsCache[key];
+  }
+
+  function isCurrentRoundUnlocked(summary) {
+    if (!roomCode) {
+      return true;
+    }
+    const bucket = ensureRoundBucket(activeRound);
+    if (bucket.forceUnlocked) {
+      return true;
+    }
+    return Boolean(summary && summary.totalBoards > 0 && summary.playedBoth >= summary.totalBoards);
   }
 
   function loadState() {
@@ -295,12 +310,13 @@
         const rawRound = cloudRounds[key] || {};
         parsed['r' + num] = {
           tableA: Scoring.fromCloudTableMap(rawRound.tableA),
-          tableB: Scoring.fromCloudTableMap(rawRound.tableB)
+          tableB: Scoring.fromCloudTableMap(rawRound.tableB),
+          forceUnlocked: Boolean(rawRound.forceUnlocked)
         };
       }
     }
     if (!parsed.r1) {
-      parsed.r1 = { tableA: {}, tableB: {} };
+      parsed.r1 = { tableA: {}, tableB: {}, forceUnlocked: false };
     }
     return { rounds: parsed, maxRound: maxRound };
   }
@@ -378,7 +394,8 @@
           // 尚未存在的房間：建立新房間，保留本機目前的第 1 輪紀錄
           const initialRound = {
             tableA: Scoring.toCloudTableMap(state.entries.tableA),
-            tableB: Scoring.toCloudTableMap(state.entries.tableB)
+            tableB: Scoring.toCloudTableMap(state.entries.tableB),
+            forceUnlocked: false
           };
           const payload = {
             meta: {
@@ -402,7 +419,8 @@
             roundsCache = {
               r1: {
                 tableA: Object.assign({}, state.entries.tableA),
-                tableB: Object.assign({}, state.entries.tableB)
+                tableB: Object.assign({}, state.entries.tableB),
+                forceUnlocked: false
               }
             };
             state.entries = roundsCache.r1;
@@ -502,7 +520,8 @@
     setSyncStatus('syncing', '同步中...');
     firebaseRequest(path, 'PUT', {
       tableA: Scoring.toCloudTableMap(entries.tableA),
-      tableB: Scoring.toCloudTableMap(entries.tableB)
+      tableB: Scoring.toCloudTableMap(entries.tableB),
+      forceUnlocked: Boolean(ensureRoundBucket(roundNum).forceUnlocked)
     }).then(function () {
       setSyncStatus('ok', '已同步 ' + formatTimeNow());
     }).catch(function () {
@@ -555,7 +574,7 @@
     roundCount = nextRound;
     activeRound = nextRound;
     lastKnownCloudCurrentRound = nextRound;
-    roundsCache['r' + nextRound] = { tableA: {}, tableB: {} };
+    roundsCache['r' + nextRound] = { tableA: {}, tableB: {}, forceUnlocked: false };
     state.entries = roundsCache['r' + nextRound];
     saveState();
     render();
@@ -563,7 +582,11 @@
     setSyncStatus('syncing', '開啟新輪中...');
     const targetCode = roomCode;
     Promise.all([
-      firebaseRequest('/rooms/' + targetCode + '/rounds/r' + nextRound + '.json', 'PUT', { tableA: {}, tableB: {} }),
+      firebaseRequest('/rooms/' + targetCode + '/rounds/r' + nextRound + '.json', 'PUT', {
+        tableA: {},
+        tableB: {},
+        forceUnlocked: false
+      }),
       firebaseRequest('/rooms/' + targetCode + '/meta.json', 'PATCH', {
         currentRound: nextRound,
         roundCount: nextRound,
@@ -580,6 +603,34 @@
       setSyncStatus('error', '新輪次同步失敗');
       showToast('新輪次已建立於本機，但雲端同步失敗。');
     });
+  }
+
+  function forceUnlockCurrentRound() {
+    if (!roomCode) return;
+    const boardNumbers = getBoardNumbers();
+    const summary = Scoring.summarizeMatch(boardNumbers, state.entries);
+    const msg = '目前進度：公開室 ' + summary.playedA + '/' + summary.totalBoards +
+      ' 副、關閉室 ' + summary.playedB + '/' + summary.totalBoards + ' 副。\n' +
+      '確定要提前解鎖並公開本輪成績嗎？（兩桌都會看到已輸入的分數）';
+    if (!window.confirm(msg)) {
+      return;
+    }
+
+    const targetRound = activeRound;
+    ensureRoundBucket(targetRound).forceUnlocked = true;
+    saveState();
+    render();
+
+    setSyncStatus('syncing', '解鎖中...');
+    firebaseRequest('/rooms/' + roomCode + '/rounds/r' + targetRound + '/forceUnlocked.json', 'PUT', true)
+      .then(function () {
+        setSyncStatus('ok', '已同步 ' + formatTimeNow());
+        showToast('已提前解鎖第 ' + targetRound + ' 輪成績');
+      })
+      .catch(function () {
+        setSyncStatus('error', '解鎖同步失敗，請按立即同步');
+        showToast('已在本機解鎖，但雲端同步失敗。');
+      });
   }
 
   function switchRound(targetRound) {
@@ -646,7 +697,7 @@
     );
   }
 
-  function renderRoomBar(boardNumbers) {
+  function renderRoomBar(boardNumbers, summary) {
     const disconnectedEl = document.getElementById('room-disconnected');
     const connectedEl = document.getElementById('room-connected');
     const newMatchBtn = document.getElementById('btn-new-match');
@@ -676,9 +727,9 @@
     }
     tabsEl.innerHTML = tabsHtml;
 
-    // 今晚累計 IMP（僅對比模式且輪數 >= 2 時顯示，單桌模式隱藏防爆雷）
+    // 今晚累計 IMP（僅對比模式、輪數 >= 2 且本輪已解鎖時顯示，避免爆雷）
     const totalPill = document.getElementById('session-total-pill');
-    if (viewMode === 'compare' && roundCount >= 2) {
+    if (viewMode === 'compare' && roundCount >= 2 && isCurrentRoundUnlocked(summary)) {
       const session = Scoring.summarizeSession(boardNumbers, roundsCache);
       totalPill.classList.remove('hidden');
       totalPill.textContent =
@@ -714,17 +765,55 @@
 
   function render() {
     const boardNumbers = getBoardNumbers();
-    renderRoomBar(boardNumbers);
+    const summary = Scoring.summarizeMatch(boardNumbers, state.entries);
+    renderRoomBar(boardNumbers, summary);
     renderHeaderControls();
 
-    const summary = Scoring.summarizeMatch(boardNumbers, state.entries);
     const hero = document.getElementById('scoreboard-hero');
     const banner = document.getElementById('table-banner');
     const container = document.getElementById('boards-container');
+    const bottomActions = document.querySelector('.bottom-actions');
 
     if (viewMode === 'compare') {
-      hero.classList.remove('hidden');
       banner.classList.add('hidden');
+
+      if (!isCurrentRoundUnlocked(summary)) {
+        hero.classList.add('hidden');
+        if (bottomActions) bottomActions.classList.add('hidden');
+
+        const total = Math.max(1, summary.totalBoards);
+        const pctA = Math.min(100, Math.round((summary.playedA / total) * 100));
+        const pctB = Math.min(100, Math.round((summary.playedB / total) * 100));
+        const roundLabel = roundCount > 1 ? '第 ' + activeRound + ' 輪・' : '';
+
+        container.innerHTML =
+          '<div class="compare-lock-card" id="compare-lock-card">' +
+          '<div class="lock-icon" aria-hidden="true">🔒</div>' +
+          '<h2 class="lock-title">' + roundLabel + '防爆雷保護中：兩桌皆填滿 ' + summary.totalBoards + ' 副牌後自動解鎖</h2>' +
+          '<p class="lock-desc">為避免提前看到另一桌成績影響叫牌與打牌，對比成績與總 IMP 已暫時隱藏。請先點選您所屬的桌次輸入成績！</p>' +
+          '<div class="lock-progress-grid">' +
+          '<div class="lock-progress-box">' +
+          '<div class="lock-progress-label"><span>A 桌（公開室）</span><span class="tabular">' + summary.playedA + ' / ' + summary.totalBoards + ' 副</span></div>' +
+          '<div class="lock-bar-track"><div class="lock-bar-fill' + (summary.playedA >= summary.totalBoards ? ' done' : '') + '" style="width:' + pctA + '%;"></div></div>' +
+          '</div>' +
+          '<div class="lock-progress-box">' +
+          '<div class="lock-progress-label"><span>B 桌（關閉室）</span><span class="tabular">' + summary.playedB + ' / ' + summary.totalBoards + ' 副</span></div>' +
+          '<div class="lock-bar-track"><div class="lock-bar-fill table-b' + (summary.playedB >= summary.totalBoards ? ' done' : '') + '" style="width:' + pctB + '%;"></div></div>' +
+          '</div>' +
+          '</div>' +
+          '<div class="lock-actions">' +
+          '<button type="button" class="btn btn-primary" data-quick-mode="tableA">前往 A 桌紀錄（公開室）</button>' +
+          '<button type="button" class="btn btn-secondary" data-quick-mode="tableB">前往 B 桌紀錄（關閉室）</button>' +
+          '</div>' +
+          '<div class="lock-escape">' +
+          '<button type="button" class="btn btn-danger-outline btn-sm" data-action="force-unlock">提前收工・強制解鎖本輪成績</button>' +
+          '</div>' +
+          '</div>';
+        return;
+      }
+
+      hero.classList.remove('hidden');
+      if (bottomActions) bottomActions.classList.remove('hidden');
 
       document.getElementById('display-team-a').textContent = state.teamAName;
       document.getElementById('display-team-b').textContent = state.teamBName;
@@ -833,6 +922,7 @@
       // 單桌防爆雷模式
       hero.classList.add('hidden');
       banner.classList.remove('hidden');
+      if (bottomActions) bottomActions.classList.remove('hidden');
 
       const isTableA = viewMode === 'tableA';
       const tableLabel = isTableA ? 'A 桌（公開室）' : 'B 桌（關閉室）';
@@ -1498,8 +1588,19 @@
       openSyncModal('import');
     });
 
-    // 牌副點擊編輯（事件委派）
+    // 牌副點擊編輯與防爆雷鎖定畫面按鈕（事件委派）
     document.getElementById('boards-container').addEventListener('click', function (e) {
+      const quickBtn = e.target.closest('[data-quick-mode]');
+      if (quickBtn) {
+        viewMode = quickBtn.dataset.quickMode;
+        render();
+        return;
+      }
+      const unlockBtn = e.target.closest('[data-action="force-unlock"]');
+      if (unlockBtn) {
+        forceUnlockCurrentRound();
+        return;
+      }
       const target = e.target.closest('[data-action="edit"]');
       if (!target) return;
       openEntryModal(Number(target.dataset.board), target.dataset.table);
