@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>兩桌橋牌 IMP 計分板</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="app-header">
+    <div class="header-inner">
+      <div class="brand">
+        <div class="brand-suits" aria-hidden="true">♠♥</div>
+        <div>
+          <h1 class="brand-title">兩桌橋牌 IMP 計分板</h1>
+          <p class="brand-subtitle">免記分紙・純前端離線可用・支援分桌記錄防爆雷</p>
+        </div>
+      </div>
+      <div class="header-actions">
+        <button type="button" class="btn btn-header" id="btn-demo">載入範例</button>
+        <button type="button" class="btn btn-header" id="btn-sync">匯出／合併</button>
+        <button type="button" class="btn btn-header" id="btn-imp-ref">IMP 對照表</button>
+        <button type="button" class="btn btn-header" id="btn-new-match">新開一局</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- 模式切換分頁 -->
+    <nav class="mode-tabs" aria-label="檢視模式">
+      <button type="button" class="mode-tab active" data-mode="compare">兩桌 IMP 對比</button>
+      <button type="button" class="mode-tab" data-mode="tableA">A 桌紀錄（公開室）</button>
+      <button type="button" class="mode-tab" data-mode="tableB">B 桌紀錄（閉鎖室）</button>
+    </nav>
+
+    <!-- 比賽設定列 -->
+    <section class="config-bar" aria-label="比賽設定">
+      <div class="config-group">
+        <label class="config-label" for="input-team-a">甲隊（A桌南北 + B桌東西）</label>
+        <input type="text" class="input" id="input-team-a" maxlength="20" placeholder="甲隊">
+      </div>
+      <div class="config-group">
+        <label class="config-label" for="input-team-b">乙隊（A桌東西 + B桌南北）</label>
+        <input type="text" class="input" id="input-team-b" maxlength="20" placeholder="乙隊">
+      </div>
+      <div class="config-group small">
+        <label class="config-label" for="input-start-board">起始牌號</label>
+        <input type="number" class="input tabular" id="input-start-board" min="1" max="999" value="1">
+      </div>
+      <div class="config-group presets">
+        <span class="config-label">牌數快速設定</span>
+        <div class="preset-group" id="board-presets">
+          <button type="button" class="chip-btn" data-count="8">8 副</button>
+          <button type="button" class="chip-btn" data-count="12">12 副</button>
+          <button type="button" class="chip-btn" data-count="16">16 副</button>
+          <button type="button" class="chip-btn" data-count="24">24 副</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- IMP 總分記分板（僅對比模式顯示） -->
+    <section class="scoreboard-hero" id="scoreboard-hero" aria-label="IMP 總分記分板">
+      <div class="team-box team-a">
+        <div class="team-name-display" id="display-team-a">甲隊</div>
+        <div class="team-seating">A桌南北 + B桌東西</div>
+        <div class="team-imp tabular" id="display-imp-a">0</div>
+      </div>
+      <div class="score-center">
+        <div class="score-vs">總 IMP</div>
+        <div class="lead-badge" id="lead-badge">尚未對比</div>
+        <div class="progress-text tabular" id="match-progress">已對比 0 / 16 副</div>
+      </div>
+      <div class="team-box team-b">
+        <div class="team-name-display" id="display-team-b">乙隊</div>
+        <div class="team-seating">A桌東西 + B桌南北</div>
+        <div class="team-imp tabular" id="display-imp-b">0</div>
+      </div>
+    </section>
+
+    <!-- 單桌防爆雷狀態橫幅（僅單桌模式顯示） -->
+    <section class="table-banner hidden" id="table-banner" aria-label="單桌紀錄狀態">
+      <div>
+        <h2 class="table-banner-title" id="table-banner-title">A 桌紀錄模式</h2>
+        <p class="table-banner-desc" id="table-banner-desc">已隱藏另一桌成績，避免影響叫牌與打牌。</p>
+      </div>
+      <div class="table-banner-actions">
+        <button type="button" class="btn btn-primary btn-sm" id="btn-export-this-table">匯出本桌代碼</button>
+        <button type="button" class="btn btn-secondary btn-sm" id="btn-import-other-table">匯入對方桌資料</button>
+      </div>
+    </section>
+
+    <!-- 牌副列表 -->
+    <section id="boards-container" aria-label="牌副計分列表"></section>
+
+    <div class="bottom-actions">
+      <button type="button" class="btn btn-secondary" id="btn-add-board">+ 加一副牌</button>
+    </div>
+  </main>
+
+  <!-- 合約與分數輸入視窗 -->
+  <div class="modal-backdrop hidden" id="entry-modal" role="dialog" aria-modal="true" aria-labelledby="entry-modal-title">
+    <div class="modal">
+      <div class="modal-header">
+        <div>
+          <h2 class="modal-title" id="entry-modal-title">第 1 副｜A 桌紀錄</h2>
+          <div class="modal-subtitle" id="entry-modal-subtitle"></div>
+        </div>
+        <button type="button" class="icon-close" id="btn-close-entry" aria-label="關閉視窗">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="sub-tabs" role="tablist">
+          <button type="button" class="sub-tab active" id="tab-entry-contract" role="tab">點選合約算分</button>
+          <button type="button" class="sub-tab" id="tab-entry-manual" role="tab">直接輸入分數</button>
+        </div>
+
+        <!-- 點選合約算分頁 -->
+        <div id="pane-entry-contract">
+          <button type="button" class="picker-btn pass-btn" id="btn-pass-out">全派司（Pass Out・0 分）</button>
+
+          <div id="contract-fields-wrap">
+            <div class="picker-section">
+              <div class="picker-label"><span>階數（Level）</span></div>
+              <div class="picker-grid cols-7" id="picker-level">
+                <button type="button" class="picker-btn" data-level="1">1</button>
+                <button type="button" class="picker-btn" data-level="2">2</button>
+                <button type="button" class="picker-btn" data-level="3">3</button>
+                <button type="button" class="picker-btn" data-level="4">4</button>
+                <button type="button" class="picker-btn" data-level="5">5</button>
+                <button type="button" class="picker-btn" data-level="6">6</button>
+                <button type="button" class="picker-btn" data-level="7">7</button>
+              </div>
+            </div>
+
+            <div class="picker-section">
+              <div class="picker-label"><span>花色／無王（Strain）</span></div>
+              <div class="picker-grid cols-5" id="picker-strain">
+                <button type="button" class="picker-btn" data-strain="C"><span class="suit-black">♣</span></button>
+                <button type="button" class="picker-btn" data-strain="D"><span class="suit-red">♦</span></button>
+                <button type="button" class="picker-btn" data-strain="H"><span class="suit-red">♥</span></button>
+                <button type="button" class="picker-btn" data-strain="S"><span class="suit-black">♠</span></button>
+                <button type="button" class="picker-btn" data-strain="NT"><span class="suit-nt">NT</span></button>
+              </div>
+            </div>
+
+            <div class="picker-section">
+              <div class="picker-label"><span>賭倍狀態</span></div>
+              <div class="picker-grid cols-3" id="picker-doubled">
+                <button type="button" class="picker-btn" data-doubled="0">無</button>
+                <button type="button" class="picker-btn" data-doubled="1">X 賭倍</button>
+                <button type="button" class="picker-btn" data-doubled="2">XX 再賭倍</button>
+              </div>
+            </div>
+
+            <div class="picker-section">
+              <div class="picker-label"><span>莊家（Declarer）</span></div>
+              <div class="picker-grid cols-4" id="picker-declarer">
+                <button type="button" class="picker-btn" data-declarer="N">N 北</button>
+                <button type="button" class="picker-btn" data-declarer="E">E 東</button>
+                <button type="button" class="picker-btn" data-declarer="S">S 南</button>
+                <button type="button" class="picker-btn" data-declarer="W">W 西</button>
+              </div>
+            </div>
+
+            <div class="picker-section">
+              <div class="picker-label"><span>結果（超墩 / 宕幾墩）</span></div>
+              <div class="result-stepper">
+                <button type="button" class="stepper-btn" id="btn-res-dec" aria-label="減少一墩">&minus;</button>
+                <div class="stepper-value">
+                  <div class="stepper-main tabular" id="res-main-text">作成 (=)</div>
+                  <div class="stepper-sub tabular" id="res-sub-text">共吃到 10 墩</div>
+                </div>
+                <button type="button" class="stepper-btn" id="btn-res-inc" aria-label="增加一墩">+</button>
+              </div>
+              <div class="quick-result-row" id="quick-res-row">
+                <button type="button" class="quick-res-btn" data-res="-3">-3</button>
+                <button type="button" class="quick-res-btn" data-res="-2">-2</button>
+                <button type="button" class="quick-res-btn" data-res="-1">-1</button>
+                <button type="button" class="quick-res-btn" data-res="0">=</button>
+                <button type="button" class="quick-res-btn" data-res="1">+1</button>
+                <button type="button" class="quick-res-btn" data-res="2">+2</button>
+                <button type="button" class="quick-res-btn" data-res="3">+3</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="score-preview-box" id="preview-box">
+            <div class="score-preview-top">
+              <div class="preview-contract" id="preview-contract">4♠ 南 =</div>
+              <div class="preview-ns-score tabular" id="preview-ns-score">南北 +420</div>
+            </div>
+            <div class="preview-breakdown" id="preview-breakdown">墩分 120 + 成局獎分 300 = 420</div>
+          </div>
+        </div>
+
+        <!-- 直接輸入分數頁 -->
+        <div id="pane-entry-manual" class="hidden">
+          <div class="picker-section">
+            <div class="picker-label"><span>誰得分？（以南北視角記錄）</span></div>
+            <div class="sign-toggle">
+              <button type="button" class="sign-btn pos active" id="btn-sign-pos">+ 南北得分</button>
+              <button type="button" class="sign-btn neg" id="btn-sign-neg">&minus; 東西得分</button>
+            </div>
+          </div>
+          <div class="picker-section">
+            <label class="picker-label" for="input-manual-score">分數（輸入正數即可，例如 420 或 0）</label>
+            <input type="number" class="input tabular" id="input-manual-score" min="0" max="10000" step="10" placeholder="例如：420">
+          </div>
+          <div class="picker-section">
+            <label class="picker-label" for="input-manual-contract">合約文字（選填）</label>
+            <input type="text" class="input" id="input-manual-contract" maxlength="40" placeholder="例如：4♠ 南 =、3NT 東 -1">
+          </div>
+        </div>
+
+        <div class="picker-section" style="margin-top: 12px; margin-bottom: 0;">
+          <label class="picker-label" for="input-entry-note">備註（選填，例如首攻、叫牌重點）</label>
+          <input type="text" class="input" id="input-entry-note" maxlength="80" placeholder="例如：首攻紅心、錯失滿貫">
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <button type="button" class="btn btn-danger-outline btn-sm" id="btn-clear-entry">清除此牌</button>
+        <div class="modal-footer-right">
+          <button type="button" class="btn btn-secondary" id="btn-cancel-entry">取消</button>
+          <button type="button" class="btn btn-primary" id="btn-save-entry">儲存</button>
+          <button type="button" class="btn btn-accent btn-save-next" id="btn-save-next">儲存並下一副 &rarr;</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 匯出／合併視窗 -->
+  <div class="modal-backdrop hidden" id="sync-modal" role="dialog" aria-modal="true" aria-labelledby="sync-modal-title">
+    <div class="modal modal-wide">
+      <div class="modal-header">
+        <div>
+          <h2 class="modal-title" id="sync-modal-title">匯出／合併兩桌資料</h2>
+          <p class="modal-subtitle">透過分享代碼或 JSON 備份，將各桌紀錄合併對比。</p>
+        </div>
+        <button type="button" class="icon-close" id="btn-close-sync" aria-label="關閉視窗">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="sub-tabs" role="tablist">
+          <button type="button" class="sub-tab active" id="tab-sync-export" role="tab">匯出與分享</button>
+          <button type="button" class="sub-tab" id="tab-sync-import" role="tab">匯入與合併</button>
+        </div>
+
+        <!-- 匯出分頁 -->
+        <div id="pane-sync-export">
+          <div class="picker-section">
+            <div class="picker-label"><span>選擇要匯出的範圍</span></div>
+            <div class="preset-group" id="export-scope-group">
+              <button type="button" class="chip-btn" data-scope="tableA">僅 A 桌</button>
+              <button type="button" class="chip-btn" data-scope="tableB">僅 B 桌</button>
+              <button type="button" class="chip-btn active" data-scope="both">完整兩桌</button>
+            </div>
+          </div>
+
+          <div class="picker-section">
+            <div class="export-meta-row">
+              <label class="picker-label" for="export-code-box" style="margin-bottom: 0;">分享代碼（可直接貼到 LINE 傳給對方）</label>
+              <div class="export-meta-controls">
+                <span class="code-length-badge tabular" id="export-code-length">共 0 字元</span>
+                <label class="checkbox-inline">
+                  <input type="checkbox" id="chk-export-omit-notes">
+                  略過備註（更短）
+                </label>
+              </div>
+            </div>
+            <textarea class="code-textarea" id="export-code-box" readonly></textarea>
+            <p class="helper-text">提示：合併時只會更新代碼內指定的桌次，不會覆蓋另一桌已輸入的紀錄。</p>
+          </div>
+
+          <div class="action-grid">
+            <button type="button" class="btn btn-primary" id="btn-copy-code">複製分享代碼</button>
+            <button type="button" class="btn btn-secondary" id="btn-copy-link">複製分享連結</button>
+            <button type="button" class="btn btn-accent" id="btn-copy-line">複製 LINE 戰報</button>
+            <button type="button" class="btn btn-secondary" id="btn-download-json">下載 JSON 備份</button>
+          </div>
+        </div>
+
+        <!-- 匯入分頁 -->
+        <div id="pane-sync-import" class="hidden">
+          <div class="picker-section">
+            <label class="picker-label" for="import-code-input">貼上分享代碼、分享連結或 JSON 備份內容</label>
+            <textarea class="code-textarea" id="import-code-input" placeholder="請貼上 BRG2:...（或舊版 BRG1:...）代碼、含 #import= 的網址，或 JSON 內容"></textarea>
+            <div class="file-upload-row">
+              <label class="btn btn-secondary btn-sm" for="import-file-input">選擇 JSON 檔案</label>
+              <input type="file" id="import-file-input" accept=".json,application/json,text/plain" class="hidden">
+              <span class="helper-text" style="margin: 0;">支援手機與電腦檔案選取。</span>
+            </div>
+          </div>
+
+          <div class="import-preview hidden" id="import-preview"></div>
+
+          <div style="margin-top: 12px;">
+            <button type="button" class="btn btn-primary btn-block" id="btn-confirm-import" disabled>確認合併匯入</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- IMP 對照表視窗 -->
+  <div class="modal-backdrop hidden" id="imp-modal" role="dialog" aria-modal="true" aria-labelledby="imp-modal-title">
+    <div class="modal modal-wide">
+      <div class="modal-header">
+        <div>
+          <h2 class="modal-title" id="imp-modal-title">WBF 標準 IMP 對照表</h2>
+          <p class="modal-subtitle">兩桌隊制賽國際橋盟標準換算規則（共 25 級距）</p>
+        </div>
+        <button type="button" class="icon-close" id="btn-close-imp" aria-label="關閉視窗">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="formula-box">
+          <strong>兩桌 IMP 計算方式：</strong><br>
+          • <strong>甲隊</strong>坐法：A 桌南北 ＋ B 桌東西<br>
+          • <strong>乙隊</strong>坐法：A 桌東西 ＋ B 桌南北<br>
+          • 每副牌淨分差 = <code>A 桌南北分 − B 桌南北分</code><br>
+          • 分差為正：甲隊獲得對應 IMP；分差為負：乙隊獲得對應 IMP；分差為 0～10：平手（0 IMP）。
+        </div>
+        <div class="imp-ref-grid" id="imp-ref-grid"></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script src="scoring.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
