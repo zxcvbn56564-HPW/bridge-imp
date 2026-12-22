@@ -804,7 +804,7 @@
           '</div>' +
           '<div class="board-card-grid">' +
           '<div><div class="board-card-table-label">A 桌（公開室）</div>' + renderEntryButtonHtml(b, 'tableA', entryA) + '</div>' +
-          '<div><div class="board-card-table-label">B 桌（閉鎖室）</div>' + renderEntryButtonHtml(b, 'tableB', entryB) + '</div>' +
+          '<div><div class="board-card-table-label">B 桌（關閉室）</div>' + renderEntryButtonHtml(b, 'tableB', entryB) + '</div>' +
           '</div>' +
           '<div class="board-card-footer">' +
           '<span class="tabular" style="color:var(--ink-muted);">分差：<strong>' + diffText + '</strong></span>' +
@@ -820,7 +820,7 @@
         '<th>牌號</th>' +
         '<th>發牌 / 身價</th>' +
         '<th>A 桌（公開室・南北分）</th>' +
-        '<th>B 桌（閉鎖室・南北分）</th>' +
+        '<th>B 桌（關閉室・南北分）</th>' +
         '<th>分差</th>' +
         '<th>' + escapeHtml(state.teamAName) + ' IMP</th>' +
         '<th>' + escapeHtml(state.teamBName) + ' IMP</th>' +
@@ -835,7 +835,7 @@
       banner.classList.remove('hidden');
 
       const isTableA = viewMode === 'tableA';
-      const tableLabel = isTableA ? 'A 桌（公開室）' : 'B 桌（閉鎖室）';
+      const tableLabel = isTableA ? 'A 桌（公開室）' : 'B 桌（關閉室）';
       const selfShort = isTableA ? 'A 桌' : 'B 桌';
       const otherLabel = isTableA ? 'B 桌' : 'A 桌';
       const playedCount = isTableA ? summary.playedA : summary.playedB;
@@ -895,7 +895,7 @@
     modalCtx.boardNumber = boardNumber;
     modalCtx.tableKey = tableKey;
 
-    const tableText = tableKey === 'tableA' ? 'A 桌（公開室）' : 'B 桌（閉鎖室）';
+    const tableText = tableKey === 'tableA' ? 'A 桌（公開室）' : 'B 桌（關閉室）';
     const roundText = roomCode && roundCount > 1 ? '第 ' + activeRound + ' 輪・' : '';
     document.getElementById('entry-modal-title').textContent = roundText + '第 ' + boardNumber + ' 副｜' + tableText;
     document.getElementById('entry-modal-subtitle').innerHTML =
@@ -1189,7 +1189,7 @@
       const decoded = Scoring.decodeSharePayload(trimmed);
       pendingDecodedImport = decoded;
 
-      const scopeLabel = decoded.scope === 'tableA' ? '僅 A 桌（公開室）' : decoded.scope === 'tableB' ? '僅 B 桌（閉鎖室）' : '完整兩桌';
+      const scopeLabel = decoded.scope === 'tableA' ? '僅 A 桌（公開室）' : decoded.scope === 'tableB' ? '僅 B 桌（關閉室）' : '完整兩桌';
       const countA = decoded.entries.tableA ? Object.keys(decoded.entries.tableA).length : 0;
       const countB = decoded.entries.tableB ? Object.keys(decoded.entries.tableB).length : 0;
       const sim = Scoring.mergeImportPayload(state, decoded);
